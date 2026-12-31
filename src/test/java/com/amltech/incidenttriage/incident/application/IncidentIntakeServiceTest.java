@@ -82,7 +82,7 @@ class IncidentIntakeServiceTest {
 	}
 
 	@Test
-	void replayReturnsPersistedIncidentStatus() {
+	void replayReturnsOriginalAcceptedStatusAfterIncidentTransitions() {
 		IncidentIntakeCommand command = command("intake-status-replay", "SIM-STATUS-REPLAY");
 		IncidentIntakeResult first = intakeService.accept(command);
 		var incident = incidentRepository.findById(first.incidentId()).orElseThrow();
@@ -91,7 +91,7 @@ class IncidentIntakeServiceTest {
 
 		IncidentIntakeResult replay = intakeService.accept(command);
 
-		assertEquals(IncidentStatus.TRIAGING, replay.status());
+		assertEquals(IncidentStatus.OPEN, replay.status());
 		assertTrue(replay.replayed());
 	}
 

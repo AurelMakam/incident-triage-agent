@@ -6,17 +6,21 @@ import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.ObjectMapper;
 
 /** Validates incident.received outbox payload envelopes against the bundled Draft 2020-12 schema. */
 @Component
 public class IncidentReceivedEventSchemaValidator {
 
 	private final Schema schema;
+	private final ObjectMapper objectMapper;
 
 	/** Loads the versioned event schema and enables Draft 2020-12 format assertions. */
-	public IncidentReceivedEventSchemaValidator() {
+	public IncidentReceivedEventSchemaValidator(ObjectMapper objectMapper) {
+		this.objectMapper = objectMapper;
 		try {
 			ClassPathResource resource = new ClassPathResource("schemas/incident.received.v1.schema.json");
 			String schemaJson = resource.getContentAsString(StandardCharsets.UTF_8);
@@ -39,6 +43,12 @@ public class IncidentReceivedEventSchemaValidator {
 		if (!errors.isEmpty()) {
 			throw new IllegalArgumentException("incident.received.v1 JSON Schema validation failed: "
 					+ errors.stream().map(Object::toString).toList());
+		}
+		var envelope = objectMapper.readTree(eventJson);
+		UUID aggregateId = UUID.fromString(envelope.get("aggregateId").asString());
+		UUID incidentId = UUID.fromString(envelope.get("payload").get("incidentId").asString());
+		if (!aggregateId.equals(incidentId)) {
+			throw new IllegalArgumentException("aggregateId must equal payload incidentId");
 		}
 	}
 }
