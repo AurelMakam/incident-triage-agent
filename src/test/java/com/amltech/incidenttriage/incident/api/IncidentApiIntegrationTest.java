@@ -92,13 +92,23 @@ class IncidentApiIntegrationTest {
 		assertEquals("/api/v1/incidents/" + incidentId,
 				first.getResponse().getHeader("Location"));
 
-		mockMvc.perform(post("/api/v1/incidents")
+		jdbcTemplate.update("update incident set status = 'TRIAGING' where id = ?::uuid", incidentId);
+		mockMvc.perform(get("/api/v1/incidents/{incidentId}", incidentId))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.status").value("TRIAGING"));
+
+		var replay = mockMvc.perform(post("/api/v1/incidents")
 				.header("Idempotency-Key", "api-intake-1")
-				.header("X-Correlation-ID", "corr-api-1")
+				.header("X-Correlation-ID", "corr-api-retry")
 				.contentType("application/json")
 				.content(body))
 				.andExpect(status().isAccepted())
-				.andExpect(jsonPath("$.incidentId").value(incidentId));
+				.andExpect(header().string("X-Correlation-ID", "corr-api-retry"))
+				.andExpect(header().string("Location", "/api/v1/incidents/" + incidentId))
+				.andExpect(jsonPath("$.incidentId").value(incidentId))
+				.andExpect(jsonPath("$.status").value("OPEN"))
+				.andReturn();
+		assertEquals(first.getResponse().getContentAsString(), replay.getResponse().getContentAsString());
 
 		org.junit.jupiter.api.Assertions.assertEquals(1,
 				jdbcTemplate.queryForObject("select count(*) from incident", Integer.class));

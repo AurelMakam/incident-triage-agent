@@ -116,7 +116,7 @@ public class IncidentIntakeService {
 			}
 			Incident persistedIncident = incidentRepository.findById(existing.get().incidentId()).orElseThrow(
 					() -> new IllegalStateException("Idempotency record references missing incident"));
-			return IncidentIntakeResult.accepted(persistedIncident.id(), persistedIncident.status(), true);
+			return IncidentIntakeResult.accepted(persistedIncident.id(), true);
 		}
 
 		Incident savedIncident = incidentRepository.save(incident);

@@ -37,7 +37,7 @@ Sprint 1 established a modular Spring Boot foundation for incident intake and re
 - Transactional incident intake service.
 - `ON CONFLICT DO NOTHING` idempotency race handling.
 - Canonical request fingerprints, including evidence fields.
-- Replay that loads the persisted incident status.
+- Replay of the original `202 OPEN` acceptance response, independent of the current incident status.
 - Draft 2020-12 JSON Schema for `incident.received.v1`.
 - Format assertions enabled for UUID and date-time values.
 - REST POST/GET/list endpoints.
@@ -55,7 +55,7 @@ Sprint 1 established a modular Spring Boot foundation for incident intake and re
 - Authentication and authorization are not implemented.
 - Structured log MDC/tracing propagation is not yet implemented.
 - AWS deployment and managed-service configuration are not implemented.
-- Local Compose smoke execution is environment-blocked by an existing PostgreSQL listener on port 5432.
+- PostgreSQL is available locally on loopback host port 15432, mapped to container port 5432.
 
 ### 1.4 Current application capabilities
 
@@ -63,7 +63,7 @@ The application can:
 
 1. Accept a synthetic incident through `POST /api/v1/incidents`.
 2. Atomically persist the incident in `OPEN`, evidence references, an idempotency record, and one unpublished outbox row.
-3. Replay the same semantic request with the same idempotency key and return the original incident ID plus persisted status.
+3. Replay the same semantic request with the same idempotency key and return the original `202 OPEN` body and Location. The correlation header belongs to the current request.
 4. Reject same-key/different-body requests as conflicts.
 5. Retrieve an incident by UUID.
 6. List incidents by status, source, environment, and detected-time range with bounded pagination.
@@ -341,8 +341,8 @@ sequenceDiagram
         alt Fingerprint differs
             Intake-->>API: Conflict
         else Same fingerprint
-            Intake->>DB: Load persisted incident status
-            Intake-->>API: 202 replay result
+            Intake->>DB: Verify the referenced incident exists
+            Intake-->>API: Original 202 OPEN acceptance
         end
     else Winning key
         Intake->>JPA: Save incident and evidence
@@ -362,7 +362,7 @@ Concurrent duplicates use PostgreSQL `ON CONFLICT DO NOTHING` on `(scope, idempo
 
 ### 6.3 Rollback behavior
 
-Tested rollback scenarios include external-reference uniqueness conflicts and database constraint failures. The implementation does not contain a forced-hook rollback test for every write, but the transaction boundary is the same for incident, evidence, idempotency, and outbox persistence.
+PostgreSQL tests force failures at the incident, evidence, and outbox inserts and verify rollback. Coverage does not yet force failures after every individual write or at every flush/commit boundary.
 
 ## 7. Transactional outbox
 
@@ -562,8 +562,9 @@ Tests cover:
 ### 10.4 Known contract limitations
 
 - Typed event envelopes and payload records serialize through Jackson 3; JSON Schema remains a separate validation boundary.
-- Event payload evidence UUID uniqueness is not explicitly enforced by JSON Schema in this resource.
-- Cross-field validation is mostly string-marker based and should be replaced with typed JSON inspection.
+- JSON Schema rejects exact duplicate evidence ID strings; mixed-case representations of the same UUID remain accepted.
+- Parsed JSON validation checks aggregate and payload incident IDs; schema validation checks event type, version, aggregate type, and UUID/date-time formats.
+- The schema accepts any non-null causation string; the intake factory emits null.
 - No registry or compatibility CI is implemented.
 
 ## 11. Testing
@@ -575,12 +576,14 @@ Commands executed:
 - `./gradlew.bat clean build --console=plain`
 - Full VS Code test discovery/run.
 
-Actual aggregate result:
+Historical aggregate result for that handover run:
 
 - **123 tests**.
 - **0 skipped**.
 - **0 failures**.
 - **0 errors**.
+
+A later clean-build XML report contained 130 tests with no failures, errors, or skips, before the compatibility characterization tests were added.
 
 ### 11.2 Suite breakdown
 
@@ -615,8 +618,7 @@ Actual aggregate result:
 ### 11.4 Remaining test gaps
 
 - Forced rollback after a failure in each individual transactional write.
-- Evidence reordering and every semantic canonicalization combination.
-- Replayed incident status after lifecycle transition.
+- Evidence reordering and whitespace normalization interactions beyond the covered cases; existing fingerprint compatibility requires a decision before changing the algorithm.
 - Invalid control characters and long correlation headers.
 - Kafka delivery and consumer deduplication.
 - Outbox retry/publisher status transitions.
@@ -650,13 +652,14 @@ Actual aggregate result:
 - No structured MDC/tracing propagation.
 - No AWS deployment or managed PostgreSQL/Kafka configuration.
 - Local `POSTGRES_PASSWORD=local-only-change-me` is only a synthetic local value.
-- Compose port 5432 conflicts with native/local PostgreSQL on the handover host.
+- A native/local PostgreSQL listener occupied port 5432; Compose now uses loopback host port 15432.
 
 ### 13.2 Technical debt
 
 - Typed incident envelope serialization is implemented; future event types should reuse the generic envelope and dedicated payload records.
 - Filter evidence loading should include deterministic observed-time ordering.
-- Cross-field JSON validation should inspect typed parsed nodes rather than substring markers.
+- Existing validation accepts mixed-case duplicate evidence UUIDs and arbitrary non-null causation strings; any tightening requires historical compatibility review.
+- Evidence sorting precedes whitespace normalization, so equivalent evidence can produce different fingerprints. Existing fingerprints require a compatibility policy before an algorithm change.
 - Idempotency scope is fixed to `LOCAL` and must become caller/tenant-aware.
 - `IncidentRepository` exposes convenience methods no REST search path needs.
 - Open-in-view is disabled in `application.properties`; repository transactions and explicit evidence loading provide the required mappings.
@@ -711,8 +714,8 @@ Before Sprint 2 implementation:
 - Confirm partition, retention, and hosting choices for Kafka.
 - Decide the JSON Schema registry and compatibility process.
 - Resolve `X-Correlation-ID` propagation into logs and tracing.
-- Resolve replay status return semantics and API response policy.
-- Confirm whether the JSON envelope serializer will use Jackson 3 records/typed classes.
+- Preserve the approved original-response replay semantics and per-request correlation header.
+- Reuse the existing Jackson 3 typed event envelope and payload records.
 - Confirm a publication strategy that cannot lose rows or publish duplicates incorrectly.
 
 ### 14.4 Sprint 2 readiness assessment
