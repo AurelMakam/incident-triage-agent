@@ -113,7 +113,9 @@ public class IncidentIntakeService {
 			if (!fingerprint.equals(existing.get().fingerprint())) {
 				throw new IntakeIdempotencyConflictException(command.idempotencyKey());
 			}
-			return IncidentIntakeResult.accepted(existing.get().incidentId(), true);
+			Incident persistedIncident = incidentRepository.findById(existing.get().incidentId()).orElseThrow(
+					() -> new IllegalStateException("Idempotency record references missing incident"));
+			return IncidentIntakeResult.accepted(persistedIncident.id(), persistedIncident.status(), true);
 		}
 
 		Incident savedIncident = incidentRepository.save(incident);

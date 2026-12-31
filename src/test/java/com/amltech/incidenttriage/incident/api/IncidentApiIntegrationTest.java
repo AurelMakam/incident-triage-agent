@@ -138,6 +138,23 @@ class IncidentApiIntegrationTest {
 	}
 
 	@Test
+	void duplicateExternalReferenceReturnsConflict() throws Exception {
+		String body = "{\"externalReference\":\"SIM-DUPLICATE-API\",\"title\":\"First synthetic incident\",\"source\":\"SIMULATOR\"}";
+		mockMvc.perform(post("/api/v1/incidents")
+				.header("Idempotency-Key", "api-duplicate-ref-1")
+				.contentType("application/json")
+				.content(body))
+				.andExpect(status().isAccepted());
+
+		mockMvc.perform(post("/api/v1/incidents")
+				.header("Idempotency-Key", "api-duplicate-ref-2")
+				.contentType("application/json")
+				.content(body))
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.title").value("Duplicate incident record"));
+	}
+
+	@Test
 	void unknownIncidentReturnsNotFound() throws Exception {
 		mockMvc.perform(get("/api/v1/incidents/{incidentId}", java.util.UUID.randomUUID()))
 				.andExpect(status().isNotFound())

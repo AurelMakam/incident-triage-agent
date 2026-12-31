@@ -24,7 +24,11 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
 		} else {
 			correlationId = correlationId.trim();
 			if (correlationId.length() > 255 || correlationId.chars().anyMatch(Character::isISOControl)) {
-				throw new IllegalArgumentException("X-Correlation-ID is invalid");
+				response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+				response.setContentType("application/problem+json");
+				response.setCharacterEncoding("UTF-8");
+				response.getWriter().write("{\"type\":\"urn:incident-triage:problem:invalid-correlation-id\",\"title\":\"Invalid correlation ID\",\"status\":400,\"detail\":\"X-Correlation-ID is invalid\"}");
+				return;
 			}
 		}
 		request.setAttribute(HEADER, correlationId);

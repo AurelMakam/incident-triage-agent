@@ -98,7 +98,21 @@ public class IncidentRepositoryAdapter implements IncidentRepository {
 			}
 			return criteriaBuilder.and(predicates.toArray(jakarta.persistence.criteria.Predicate[]::new));
 		};
-		return incidentJpaRepository.findAll(specification, pageable).map(this::map);
+		Page<IncidentEntity> entities = incidentJpaRepository.findAll(specification, pageable);
+		if (entities.isEmpty()) {
+			return entities.map(this::map);
+		}
+		List<UUID> incidentIds = entities.getContent().stream().map(IncidentEntity::getId).toList();
+		java.util.Map<UUID, List<EvidenceReference>> evidenceByIncident =
+				new java.util.HashMap<>();
+		for (EvidenceReferenceEntity evidence : evidenceJpaRepository.findByIncident_IdIn(incidentIds)) {
+			EvidenceReference domainEvidence = EvidenceReferenceMapper.toDomain(evidence);
+			evidenceByIncident
+					.computeIfAbsent(domainEvidence.incidentId(), ignored -> new java.util.ArrayList<>())
+					.add(domainEvidence);
+		}
+		return entities.map(entity -> IncidentMapper.toDomain(
+				entity, evidenceByIncident.getOrDefault(entity.getId(), List.of())));
 	}
 
 	private Incident map(IncidentEntity entity) {

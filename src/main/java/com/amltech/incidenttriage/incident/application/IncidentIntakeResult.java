@@ -12,9 +12,14 @@ public record IncidentIntakeResult(
 ) {
 	/** Creates an accepted result for a newly persisted or replayed intake. */
 	public static IncidentIntakeResult accepted(UUID incidentId, boolean replayed) {
+		return accepted(incidentId, IncidentStatus.OPEN, replayed);
+	}
+
+	/** Creates an accepted result with an explicitly persisted incident status. */
+	public static IncidentIntakeResult accepted(UUID incidentId, IncidentStatus status, boolean replayed) {
 		return new IncidentIntakeResult(
 				incidentId,
-				IncidentStatus.OPEN,
+				status,
 				replayed,
 				"Incident accepted for asynchronous triage."
 		);

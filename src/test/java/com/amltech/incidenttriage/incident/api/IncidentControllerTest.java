@@ -83,6 +83,17 @@ class IncidentControllerTest {
 	}
 
 	@Test
+	void rejectsOverlongCorrelationId() throws Exception {
+		mockMvc.perform(post("/api/v1/incidents")
+				.header("Idempotency-Key", "correlation-test")
+				.header("X-Correlation-ID", "x".repeat(256))
+				.contentType("application/json")
+				.content("{\"title\":\"Synthetic title\",\"source\":\"SIMULATOR\"}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.title").value("Invalid correlation ID"));
+	}
+
+	@Test
 	void rejectsOversizedPage() throws Exception {
 		mockMvc.perform(get("/api/v1/incidents?page=0&size=101"))
 				.andExpect(status().isBadRequest())

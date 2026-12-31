@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.amltech.incidenttriage.incident.domain.Environment;
 import com.amltech.incidenttriage.incident.domain.EvidenceType;
+import com.amltech.incidenttriage.incident.domain.IncidentStatus;
 import com.amltech.incidenttriage.incident.domain.IncidentSource;
 import java.time.Instant;
 import java.util.List;
@@ -50,6 +51,9 @@ class IncidentIntakeServiceTest {
 	@Autowired
 	private IncidentIntakeService intakeService;
 
+	@Autowired
+	private IncidentRepository incidentRepository;
+
 	@BeforeEach
 	void cleanDatabase() {
 		flyway.migrate();
@@ -74,6 +78,20 @@ class IncidentIntakeServiceTest {
 		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from evidence_reference", Integer.class));
 		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from intake_idempotency_record", Integer.class));
 		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from outbox_event where published_at is null", Integer.class));
+	}
+
+	@Test
+	void replayReturnsPersistedIncidentStatus() {
+		IncidentIntakeCommand command = command("intake-status-replay", "SIM-STATUS-REPLAY");
+		IncidentIntakeResult first = intakeService.accept(command);
+		var incident = incidentRepository.findById(first.incidentId()).orElseThrow();
+		incident.beginTriaging(java.time.Instant.parse("2026-12-31T10:01:00Z"));
+		incidentRepository.save(incident);
+
+		IncidentIntakeResult replay = intakeService.accept(command);
+
+		assertEquals(IncidentStatus.TRIAGING, replay.status());
+		assertTrue(replay.replayed());
 	}
 
 	@Test

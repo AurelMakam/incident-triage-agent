@@ -9,4 +9,7 @@ public interface EvidenceReferenceJpaRepository extends JpaRepository<EvidenceRe
 
 	/** Finds evidence for an incident ordered by observed time when available. */
 	List<EvidenceReferenceEntity> findByIncident_IdOrderByObservedAtAsc(UUID incidentId);
+
+	/** Finds evidence for a bounded set of incident IDs. */
+	List<EvidenceReferenceEntity> findByIncident_IdIn(List<UUID> incidentIds);
 }

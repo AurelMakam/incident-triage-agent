@@ -26,7 +26,7 @@ The bootstrap test does not need a database. `PostgresContextSmokeTest` uses Tes
 
 ## Local development
 
-Local configuration is enabled only with the `local` Spring profile. It binds the unauthenticated application to `127.0.0.1`, uses Flyway for schema changes, and configures Hibernate with `ddl-auto=validate`; Hibernate will not create or update tables. No migration currently exists, so database schema checks await the initial persistence migration.
+Local configuration is enabled only with the `local` Spring profile. It binds the unauthenticated application to `127.0.0.1`, uses Flyway for schema changes, and configures Hibernate with `ddl-auto=validate`; Hibernate will not create or update tables. V1 creates incident/evidence persistence and V2 creates intake idempotency/outbox persistence.
 
 Copy `.env.example` to `.env` before starting Compose. These are synthetic local-only values, not credentials for any shared or deployed environment. Compose reads `.env` for container interpolation; it does not automatically export those variables to a Spring Boot process run directly on the host. The `application-local.properties` fallbacks match the example for convenient local use. Never put real credentials in committed files.
 
@@ -135,3 +135,21 @@ curl.exe "http://127.0.0.1:8080/api/v1/incidents?status=OPEN&source=SIMULATOR&en
 ```
 
 Pagination defaults to page `0` and size `20`; maximum size is `100`. The deterministic sort is `createdAt DESC, id ASC`. The API exposes no triage, reanalysis, assessment, recommendation, approval, or transition endpoints in Sprint 1.
+
+## Sprint 1 data caution
+
+The local database is synthetic-development state, but its named volume persists between container runs. Keep no real incident evidence or secrets in it. Use `docker compose down` to stop containers without deleting data. Use `docker compose down --volumes` only with explicit approval to delete the PostgreSQL and Kafka volumes.
+
+## Approved ADR summary
+
+- **PostgreSQL is the source of truth:** it preserves incidents, evidence, idempotency, audit-capable state, and unpublished work items; Kafka is transport, not the system of record.
+- **Java 17, Boot 4.2.1, and Spring AI compatibility:** Java 17 remains supported, while Spring AI 2.1.x is reserved for the later model integration.
+- **Separate domain and JPA models:** domain lifecycle invariants remain independent of persistence annotations; the adapter and mappers add mapping cost but protect domain boundaries.
+- **Transactional outbox:** Sprint 1 atomically writes the incident, evidence, idempotency record, and unpublished `incident.received` event. Publishing was intentionally deferred to Sprint 2.
+- **Local-only infrastructure:** loopback binding and no authentication are accepted only for local development. Deployable environments require authentication, authorization, secret delivery, and restricted management endpoints.
+
+Alternatives considered include one JPA-annotated domain model, direct Kafka publication, and an in-memory idempotency map. These were rejected or deferred because they weaken domain separation, cross-system durability, or concurrent replay correctness.
+
+## Sprint 2 handoff
+
+Sprint 2 must implement the transactional outbox publisher, Kafka delivery, envelope validation on consume, event-ID deduplication, bounded retries, dead-letter handling, replay controls, and the triage orchestrator. Existing outbox rows must remain unpublished until the publisher is added. Kafka delivery and Bedrock calls must not occur in Sprint 1 REST or domain tests.

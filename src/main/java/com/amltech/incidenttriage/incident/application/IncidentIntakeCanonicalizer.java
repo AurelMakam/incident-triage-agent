@@ -28,7 +28,10 @@ public final class IncidentIntakeCanonicalizer {
 				.sorted(Comparator
 						.comparing((IncidentIntakeCommand.EvidenceCommand evidence) -> evidence.type().name())
 						.thenComparing(IncidentIntakeCommand.EvidenceCommand::resourceReference, Comparator.nullsFirst(Comparator.naturalOrder()))
-						.thenComparing(IncidentIntakeCommand.EvidenceCommand::sourceSystem, Comparator.nullsFirst(Comparator.naturalOrder())))
+						.thenComparing(IncidentIntakeCommand.EvidenceCommand::sourceSystem, Comparator.nullsFirst(Comparator.naturalOrder()))
+						.thenComparing(IncidentIntakeCommand.EvidenceCommand::description, Comparator.nullsFirst(Comparator.naturalOrder()))
+						.thenComparing(evidence -> evidence.observedAt() == null ? null : evidence.observedAt().toString(), Comparator.nullsFirst(Comparator.naturalOrder()))
+						.thenComparing(IncidentIntakeCommand.EvidenceCommand::contentHash, Comparator.nullsFirst(Comparator.naturalOrder())))
 				.forEach(evidence -> {
 					append(canonical, "evidence.type", evidence.type().name());
 					append(canonical, "evidence.sourceSystem", evidence.sourceSystem());
