@@ -2,13 +2,17 @@ package com.amltech.incidenttriage.incident.infrastructure.persistence;
 
 import com.amltech.incidenttriage.incident.application.IncidentRepository;
 import com.amltech.incidenttriage.incident.domain.Incident;
+import com.amltech.incidenttriage.incident.domain.Environment;
+import com.amltech.incidenttriage.incident.domain.IncidentSource;
 import com.amltech.incidenttriage.incident.domain.IncidentStatus;
+import java.time.Instant;
 import com.amltech.incidenttriage.incident.domain.EvidenceReference;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -69,6 +73,32 @@ public class IncidentRepositoryAdapter implements IncidentRepository {
 	@Transactional(readOnly = true)
 	public Page<Incident> findAll(Pageable pageable) {
 		return incidentJpaRepository.findAll(pageable).map(this::map);
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public Page<Incident> search(IncidentStatus status, IncidentSource source,
+			Environment environment, Instant detectedAtFrom, Instant detectedAtTo, Pageable pageable) {
+		Specification<IncidentEntity> specification = (root, query, criteriaBuilder) -> {
+			var predicates = new java.util.ArrayList<jakarta.persistence.criteria.Predicate>();
+			if (status != null) {
+				predicates.add(criteriaBuilder.equal(root.get("status"), status));
+			}
+			if (source != null) {
+				predicates.add(criteriaBuilder.equal(root.get("source"), source));
+			}
+			if (environment != null) {
+				predicates.add(criteriaBuilder.equal(root.get("environment"), environment));
+			}
+			if (detectedAtFrom != null) {
+				predicates.add(criteriaBuilder.greaterThanOrEqualTo(root.get("detectedAt"), detectedAtFrom));
+			}
+			if (detectedAtTo != null) {
+				predicates.add(criteriaBuilder.lessThanOrEqualTo(root.get("detectedAt"), detectedAtTo));
+			}
+			return criteriaBuilder.and(predicates.toArray(jakarta.persistence.criteria.Predicate[]::new));
+		};
+		return incidentJpaRepository.findAll(specification, pageable).map(this::map);
 	}
 
 	private Incident map(IncidentEntity entity) {

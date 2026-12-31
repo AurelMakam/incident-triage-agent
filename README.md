@@ -72,3 +72,66 @@ docker compose --profile kafka down
 Do not add `--volumes` / `-v` unless you explicitly intend to delete the named database and Kafka data. Local containers consume machine CPU, memory, and disk while running; they do not provision AWS resources or incur AWS service charges. Kafka consumes extra resources and should remain stopped when not needed.
 
 For any future deployed profile, define authentication, secret delivery, and restricted management endpoints explicitly. The local profile is not suitable for deployment.
+
+## Sprint 1 REST API examples
+
+The API remains unauthenticated in the loopback-only local profile. It accepts only synthetic incident data and requires `Idempotency-Key` for POST requests.
+
+PowerShell, submit once:
+
+```powershell
+$body = @{
+  title = "Synthetic payment latency"
+  source = "SIMULATOR"
+  environment = "QA"
+  evidence = @(
+    @{
+      type = "METRICS"
+      sourceSystem = "synthetic-monitor"
+      resourceReference = "metric-api-1"
+    }
+  )
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/v1/incidents" `
+  -Headers @{ "Idempotency-Key" = "api-intake-1"; "X-Correlation-ID" = "corr-api-1" } `
+  -ContentType "application/json" -Body $body
+```
+
+PowerShell, repeat the same request:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/v1/incidents" `
+  -Headers @{ "Idempotency-Key" = "api-intake-1"; "X-Correlation-ID" = "corr-api-1" } `
+  -ContentType "application/json" -Body $body
+```
+
+PowerShell, changed body conflict:
+
+```powershell
+$changedBody = '{"title":"Changed synthetic title","source":"SIMULATOR","environment":"QA"}'
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/api/v1/incidents" `
+  -Headers @{ "Idempotency-Key" = "api-intake-1" } `
+  -ContentType "application/json" -Body $changedBody
+```
+
+PowerShell, retrieve and list:
+
+```powershell
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8080/api/v1/incidents/<incident-id>"
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8080/api/v1/incidents?status=OPEN&source=SIMULATOR&environment=QA&page=0&size=20"
+```
+
+curl.exe equivalents:
+
+```powershell
+curl.exe -X POST "http://127.0.0.1:8080/api/v1/incidents" `
+  -H "Idempotency-Key: api-intake-1" `
+  -H "X-Correlation-ID: corr-api-1" `
+  -H "Content-Type: application/json" `
+  -d '{"title":"Synthetic payment latency","source":"SIMULATOR","environment":"QA","evidence":[{"type":"METRICS","sourceSystem":"synthetic-monitor","resourceReference":"metric-api-1"}]}'
+
+curl.exe "http://127.0.0.1:8080/api/v1/incidents?status=OPEN&source=SIMULATOR&environment=QA&page=0&size=20"
+```
+
+Pagination defaults to page `0` and size `20`; maximum size is `100`. The deterministic sort is `createdAt DESC, id ASC`. The API exposes no triage, reanalysis, assessment, recommendation, approval, or transition endpoints in Sprint 1.

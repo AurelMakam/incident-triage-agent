@@ -1,0 +1,34 @@
+package com.amltech.incidenttriage.incident.api;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.util.UUID;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+/** Propagates or generates a bounded correlation ID for every API request. */
+@Component
+public class CorrelationIdFilter extends OncePerRequestFilter {
+
+	public static final String HEADER = "X-Correlation-ID";
+
+	@Override
+	protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
+			FilterChain filterChain) throws ServletException, IOException {
+		String correlationId = request.getHeader(HEADER);
+		if (correlationId == null || correlationId.isBlank()) {
+			correlationId = UUID.randomUUID().toString();
+		} else {
+			correlationId = correlationId.trim();
+			if (correlationId.length() > 255 || correlationId.chars().anyMatch(Character::isISOControl)) {
+				throw new IllegalArgumentException("X-Correlation-ID is invalid");
+			}
+		}
+		request.setAttribute(HEADER, correlationId);
+		response.setHeader(HEADER, correlationId);
+		filterChain.doFilter(request, response);
+	}
+}
