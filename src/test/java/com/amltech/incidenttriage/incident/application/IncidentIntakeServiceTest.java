@@ -1,0 +1,155 @@
+package com.amltech.incidenttriage.incident.application;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.amltech.incidenttriage.incident.domain.Environment;
+import com.amltech.incidenttriage.incident.domain.EvidenceType;
+import com.amltech.incidenttriage.incident.domain.IncidentSource;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+@SpringBootTest
+@Testcontainers(disabledWithoutDocker = true)
+class IncidentIntakeServiceTest {
+
+	@Container
+	static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7")
+			.withDatabaseName("incident_triage")
+			.withUsername("test")
+			.withPassword("test");
+
+	@DynamicPropertySource
+	static void configureDatabase(DynamicPropertyRegistry registry) {
+		registry.add("spring.datasource.url", postgres::getJdbcUrl);
+		registry.add("spring.datasource.username", postgres::getUsername);
+		registry.add("spring.datasource.password", postgres::getPassword);
+	}
+
+	@Autowired
+	private Flyway flyway;
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private IncidentIntakeService intakeService;
+
+	@BeforeEach
+	void cleanDatabase() {
+		flyway.migrate();
+		jdbcTemplate.update("delete from outbox_event");
+		jdbcTemplate.update("delete from intake_idempotency_record");
+		jdbcTemplate.update("delete from evidence_reference");
+		jdbcTemplate.update("delete from incident");
+	}
+
+	@Test
+	void firstRequestCreatesExactlyOneIncidentEvidenceAndOutboxRowAndReplayCreatesNone() {
+		flyway.migrate();
+		IncidentIntakeCommand command = command("intake-success", "SIM-INTAKE-1");
+
+		IncidentIntakeResult first = intakeService.accept(command);
+		IncidentIntakeResult replay = intakeService.accept(command);
+
+		assertTrue(!first.replayed());
+		assertTrue(replay.replayed());
+		assertEquals(first.incidentId(), replay.incidentId());
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from incident", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from evidence_reference", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from intake_idempotency_record", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from outbox_event where published_at is null", Integer.class));
+	}
+
+	@Test
+	void changedBodyConflictKeepsOriginalRow() {
+		flyway.migrate();
+		IncidentIntakeCommand original = command("intake-conflict", "SIM-CONFLICT-1");
+		intakeService.accept(original);
+
+		IncidentIntakeCommand changed = new IncidentIntakeCommand(
+				"intake-conflict", "other-correlation", "SIM-CONFLICT-1", "Changed synthetic title",
+				original.description(), original.source(), original.applicationName(), original.affectedService(),
+				original.environment(), original.detectedAt(), original.evidence());
+
+		assertThrows(IntakeIdempotencyConflictException.class, () -> intakeService.accept(changed));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from incident", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from outbox_event", Integer.class));
+	}
+
+	@Test
+	void concurrentDuplicatesCreateOneIncidentAndOneOutboxRow() throws Exception {
+		flyway.migrate();
+		IncidentIntakeCommand command = command("intake-concurrent", "SIM-CONCURRENT-1");
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+
+		try {
+			Future<IncidentIntakeResult> first = executor.submit(() -> intakeService.accept(command));
+			Future<IncidentIntakeResult> second = executor.submit(() -> intakeService.accept(command));
+			IncidentIntakeResult firstResult = first.get();
+			IncidentIntakeResult secondResult = second.get();
+
+			assertEquals(firstResult.incidentId(), secondResult.incidentId());
+			assertEquals(1, jdbcTemplate.queryForObject("select count(*) from incident", Integer.class));
+			assertEquals(1, jdbcTemplate.queryForObject("select count(*) from outbox_event", Integer.class));
+			assertEquals(1, jdbcTemplate.queryForObject("select count(*) from intake_idempotency_record", Integer.class));
+			assertTrue(firstResult.replayed() != secondResult.replayed());
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	@Test
+	void externalReferenceDuplicateRollsBackIntake() {
+		flyway.migrate();
+		IncidentIntakeCommand first = command("intake-first", "SIM-DUPLICATE-REF");
+		intakeService.accept(first);
+
+		IncidentIntakeCommand duplicate = command("intake-second", "SIM-DUPLICATE-REF");
+		assertThrows(RuntimeException.class, () -> intakeService.accept(duplicate));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from incident", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from evidence_reference", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from intake_idempotency_record", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from outbox_event", Integer.class));
+	}
+
+	private IncidentIntakeCommand command(String idempotencyKey, String externalReference) {
+		Instant detectedAt = Instant.parse("2026-12-30T10:00:00Z");
+		Instant observedAt = Instant.parse("2026-12-30T09:59:00Z");
+		return new IncidentIntakeCommand(
+				idempotencyKey,
+				"corr-" + idempotencyKey,
+				externalReference,
+				"Synthetic payment latency",
+				"Synthetic incident description",
+				IncidentSource.SIMULATOR,
+				"payments-api",
+				"payment-processing",
+				Environment.QA,
+				detectedAt,
+				List.of(new IncidentIntakeCommand.EvidenceCommand(
+						EvidenceType.METRICS,
+						"synthetic-monitor",
+						"metric-set-123",
+						"Synthetic metrics snapshot",
+						observedAt,
+						"abc123"
+				))
+		);
+	}
+}

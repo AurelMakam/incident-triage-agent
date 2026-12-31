@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://amltech.example/schemas/incident.received.v1.json",
+  "title": "incident.received.v1",
+  "type": "object",
+  "required": [
+    "eventId",
+    "eventType",
+    "eventVersion",
+    "occurredAt",
+    "producer",
+    "aggregateType",
+    "aggregateId",
+    "correlationId",
+    "causationId",
+    "payload"
+  ],
+  "properties": {
+    "eventId": { "type": "string", "format": "uuid" },
+    "eventType": { "const": "incident.received" },
+    "eventVersion": { "const": 1 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "producer": { "type": "string", "minLength": 1 },
+    "aggregateType": { "const": "Incident" },
+    "aggregateId": { "type": "string", "format": "uuid" },
+    "correlationId": { "type": "string", "minLength": 1 },
+    "causationId": { "type": ["string", "null"] },
+    "payload": {
+      "type": "object",
+      "required": ["incidentId", "source", "environment", "evidenceReferenceIds"],
+      "properties": {
+        "incidentId": { "type": "string", "format": "uuid" },
+        "source": {
+          "enum": ["MONITORING", "ITSM", "API", "MANUAL", "SIMULATOR"]
+        },
+        "environment": {
+          "enum": ["DEVELOPMENT", "QA", "UAT", "PRODUCTION", "UNKNOWN"]
+        },
+        "applicationName": { "type": "string" },
+        "affectedService": { "type": "string" },
+        "detectedAt": { "type": "string", "format": "date-time" },
+        "evidenceReferenceIds": {
+          "type": "array",
+          "items": { "type": "string", "format": "uuid" }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
