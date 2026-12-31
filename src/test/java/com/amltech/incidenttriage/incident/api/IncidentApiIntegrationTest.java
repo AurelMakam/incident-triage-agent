@@ -1,5 +1,6 @@
 package com.amltech.incidenttriage.incident.api;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -81,14 +82,15 @@ class IncidentApiIntegrationTest {
 				.header("X-Correlation-ID", "corr-api-1")
 				.contentType("application/json")
 				.content(body))
-				.andExpect(status().isAccepted())
-				.andExpect(header().exists("Location"))
-				.andExpect(jsonPath("$.incidentId").exists())
-				.andExpect(jsonPath("$.status").value("OPEN"))
 				.andReturn();
-
+		assertEquals(202, first.getResponse().getStatus(),
+				"POST response body: " + first.getResponse().getContentAsString());
+		assertEquals("OPEN", com.jayway.jsonpath.JsonPath.read(
+				first.getResponse().getContentAsString(), "$.status"));
 		String incidentId = com.jayway.jsonpath.JsonPath.read(
 				first.getResponse().getContentAsString(), "$.incidentId");
+		assertEquals("/api/v1/incidents/" + incidentId,
+				first.getResponse().getHeader("Location"));
 
 		mockMvc.perform(post("/api/v1/incidents")
 				.header("Idempotency-Key", "api-intake-1")

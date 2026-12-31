@@ -3,6 +3,14 @@ package com.amltech.incidenttriage.incident.application;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.amltech.incidenttriage.incident.domain.Environment;
+import com.amltech.incidenttriage.incident.domain.IncidentSource;
+import com.amltech.incidenttriage.messaging.event.IncidentReceivedEventFactory;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import tools.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.Test;
 
 class IncidentReceivedEventSchemaValidatorTest {
@@ -25,6 +33,30 @@ class IncidentReceivedEventSchemaValidatorTest {
 	void missingRequiredFieldFails() {
 		String event = validEvent().replace("  \"correlationId\":\"corr-1\",\n", "");
 		assertThrows(IllegalArgumentException.class, () -> validator.validate(event));
+	}
+
+	@Test
+	void duplicateEvidenceIdsFail() {
+		String duplicateId = "e9a8c2e1-7c5c-4b5f-aea5-38e77e1c8d51";
+		String event = validEvent().replace(
+				"[\"e9a8c2e1-7c5c-4b5f-aea5-38e77e1c8d51\"]",
+				"[\"" + duplicateId + "\",\"" + duplicateId + "\"]");
+		assertThrows(IllegalArgumentException.class, () -> validator.validate(event));
+	}
+
+	@Test
+	void typedFactoryOutputPassesSchema() {
+		UUID incidentId = UUID.fromString("c4e31d55-02aa-4a12-b5b8-2b1b12b7d021");
+		UUID evidenceId = UUID.fromString("e9a8c2e1-7c5c-4b5f-aea5-38e77e1c8d51");
+		IncidentIntakeCommand command = new IncidentIntakeCommand(
+				"typed-schema-test", "corr-typed", null, "Synthetic title", null,
+				IncidentSource.SIMULATOR, null, null, Environment.QA, null, List.of());
+		IncidentReceivedEventFactory factory = new IncidentReceivedEventFactory(new ObjectMapper());
+		String json = factory.create(
+				UUID.fromString("b3e12d9a-32e0-4e32-8d32-6e1a6f0f0a01"),
+				Instant.parse("2026-12-31T10:00:00Z"), command, incidentId, List.of(evidenceId));
+
+		assertDoesNotThrow(() -> validator.validate(json));
 	}
 
 	@Test

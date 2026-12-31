@@ -16,23 +16,23 @@ public final class IncidentApiMapper {
 			String idempotencyKey,
 			String correlationId
 	) {
-		List<IncidentIntakeCommand.EvidenceCommand> evidence = request.evidence().stream()
+		List<IncidentIntakeCommand.EvidenceCommand> evidence = request.getEvidence().stream()
 				.map(item -> new IncidentIntakeCommand.EvidenceCommand(
-						item.type(), item.sourceSystem(), item.resourceReference(), item.description(),
-						item.observedAt(), item.contentHash()))
+						item.getType(), item.getSourceSystem(), item.getResourceReference(), item.getDescription(),
+						item.getObservedAt(), item.getContentHash()))
 				.toList();
 
 		return new IncidentIntakeCommand(
 				idempotencyKey,
 				correlationId,
-				request.externalReference(),
-				request.title(),
-				request.description(),
-				request.source(),
-				request.applicationName(),
-				request.affectedService(),
-				request.environment(),
-				request.detectedAt(),
+				request.getExternalReference(),
+				request.getTitle(),
+				request.getDescription(),
+				request.getSource(),
+				request.getApplicationName(),
+				request.getAffectedService(),
+				request.getEnvironment(),
+				request.getDetectedAt(),
 				evidence
 		);
 	}

@@ -57,6 +57,7 @@ class IncidentIntakeServiceTest {
 	@BeforeEach
 	void cleanDatabase() {
 		flyway.migrate();
+		dropFailureTriggers();
 		jdbcTemplate.update("delete from outbox_event");
 		jdbcTemplate.update("delete from intake_idempotency_record");
 		jdbcTemplate.update("delete from evidence_reference");
@@ -85,13 +86,55 @@ class IncidentIntakeServiceTest {
 		IncidentIntakeCommand command = command("intake-status-replay", "SIM-STATUS-REPLAY");
 		IncidentIntakeResult first = intakeService.accept(command);
 		var incident = incidentRepository.findById(first.incidentId()).orElseThrow();
-		incident.beginTriaging(java.time.Instant.parse("2026-12-31T10:01:00Z"));
+		incident.beginTriaging(incident.updatedAt().plusSeconds(1));
 		incidentRepository.save(incident);
 
 		IncidentIntakeResult replay = intakeService.accept(command);
 
 		assertEquals(IncidentStatus.TRIAGING, replay.status());
 		assertTrue(replay.replayed());
+	}
+
+	@Test
+	void incidentWriteFailureRollsBackIdempotencyAndOutbox() {
+		jdbcTemplate.execute("""
+			CREATE OR REPLACE FUNCTION fail_incident_insert() RETURNS trigger AS $$
+			BEGIN RAISE EXCEPTION 'forced incident insert failure'; END;
+			$$ LANGUAGE plpgsql
+			""");
+		jdbcTemplate.execute("CREATE TRIGGER incident_insert_failure BEFORE INSERT ON incident FOR EACH ROW EXECUTE FUNCTION fail_incident_insert()");
+
+		assertThrows(RuntimeException.class,
+				() -> intakeService.accept(command("roll-back-incident", "SIM-ROLLBACK-INCIDENT")));
+		assertRollbackCounts();
+	}
+
+	@Test
+	void evidenceWriteFailureRollsBackIncidentIdempotencyAndOutbox() {
+		jdbcTemplate.execute("""
+			CREATE OR REPLACE FUNCTION fail_evidence_insert() RETURNS trigger AS $$
+			BEGIN RAISE EXCEPTION 'forced evidence insert failure'; END;
+			$$ LANGUAGE plpgsql
+			""");
+		jdbcTemplate.execute("CREATE TRIGGER evidence_insert_failure BEFORE INSERT ON evidence_reference FOR EACH ROW EXECUTE FUNCTION fail_evidence_insert()");
+
+		assertThrows(RuntimeException.class,
+				() -> intakeService.accept(command("roll-back-evidence", "SIM-ROLLBACK-EVIDENCE")));
+		assertRollbackCounts();
+	}
+
+	@Test
+	void outboxWriteFailureRollsBackIncidentEvidenceAndIdempotency() {
+		jdbcTemplate.execute("""
+			CREATE OR REPLACE FUNCTION fail_outbox_insert() RETURNS trigger AS $$
+			BEGIN RAISE EXCEPTION 'forced outbox insert failure'; END;
+			$$ LANGUAGE plpgsql
+			""");
+		jdbcTemplate.execute("CREATE TRIGGER outbox_insert_failure BEFORE INSERT ON outbox_event FOR EACH ROW EXECUTE FUNCTION fail_outbox_insert()");
+
+		assertThrows(RuntimeException.class,
+				() -> intakeService.accept(command("roll-back-outbox", "SIM-ROLLBACK-OUTBOX")));
+		assertRollbackCounts();
 	}
 
 	@Test
@@ -144,6 +187,19 @@ class IncidentIntakeServiceTest {
 		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from evidence_reference", Integer.class));
 		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from intake_idempotency_record", Integer.class));
 		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from outbox_event", Integer.class));
+	}
+
+	private void dropFailureTriggers() {
+		jdbcTemplate.execute("DROP TRIGGER IF EXISTS incident_insert_failure ON incident");
+		jdbcTemplate.execute("DROP TRIGGER IF EXISTS evidence_insert_failure ON evidence_reference");
+		jdbcTemplate.execute("DROP TRIGGER IF EXISTS outbox_insert_failure ON outbox_event");
+	}
+
+	private void assertRollbackCounts() {
+		assertEquals(0, jdbcTemplate.queryForObject("select count(*) from incident", Integer.class));
+		assertEquals(0, jdbcTemplate.queryForObject("select count(*) from evidence_reference", Integer.class));
+		assertEquals(0, jdbcTemplate.queryForObject("select count(*) from intake_idempotency_record", Integer.class));
+		assertEquals(0, jdbcTemplate.queryForObject("select count(*) from outbox_event", Integer.class));
 	}
 
 	private IncidentIntakeCommand command(String idempotencyKey, String externalReference) {

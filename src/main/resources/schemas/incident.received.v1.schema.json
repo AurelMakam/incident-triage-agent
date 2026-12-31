@@ -41,7 +41,8 @@
         "detectedAt": { "type": "string", "format": "date-time" },
         "evidenceReferenceIds": {
           "type": "array",
-          "items": { "type": "string", "format": "uuid" }
+          "items": { "type": "string", "format": "uuid" },
+          "uniqueItems": true
         }
       },
       "additionalProperties": false

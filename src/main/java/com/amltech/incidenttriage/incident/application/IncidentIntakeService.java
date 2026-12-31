@@ -6,13 +6,12 @@ import com.amltech.incidenttriage.incident.domain.Incident;
 import com.amltech.incidenttriage.incident.domain.IncidentCategory;
 import com.amltech.incidenttriage.incident.domain.IncidentPriority;
 import com.amltech.incidenttriage.incident.domain.IncidentSeverity;
+import com.amltech.incidenttriage.messaging.event.IncidentReceivedEventFactory;
 import com.amltech.incidenttriage.messaging.outbox.OutboxRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,6 +27,7 @@ public class IncidentIntakeService {
 	private final IntakeIdempotencyRepository idempotencyRepository;
 	private final OutboxRepository outboxRepository;
 	private final IncidentReceivedEventSchemaValidator eventSchemaValidator;
+	private final IncidentReceivedEventFactory incidentReceivedEventFactory;
 	private final Clock clock;
 
 	/** Creates the intake service and injects persistence, outbox, schema, and clock dependencies. */
@@ -36,12 +36,14 @@ public class IncidentIntakeService {
 			IntakeIdempotencyRepository idempotencyRepository,
 			OutboxRepository outboxRepository,
 			IncidentReceivedEventSchemaValidator eventSchemaValidator,
+			IncidentReceivedEventFactory incidentReceivedEventFactory,
 			Clock clock
 	) {
 		this.incidentRepository = incidentRepository;
 		this.idempotencyRepository = idempotencyRepository;
 		this.outboxRepository = outboxRepository;
 		this.eventSchemaValidator = eventSchemaValidator;
+		this.incidentReceivedEventFactory = incidentReceivedEventFactory;
 		this.clock = clock;
 	}
 
@@ -99,10 +101,9 @@ public class IncidentIntakeService {
 			), createdAt);
 		}
 
-		String eventJson = createIncidentReceivedEnvelope(
+		String eventJson = incidentReceivedEventFactory.create(
 				eventId, occurredAt, command, incidentId, evidenceIds);
 		eventSchemaValidator.validate(eventJson);
-		validateEnvelopeCrossFields(eventId, incidentId, command.correlationId(), eventJson);
 
 		if (!idempotencyRepository.tryInsert(INTAKE_SCOPE, command.idempotencyKey(), fingerprint,
 				incidentId, eventId)) {
@@ -131,108 +132,4 @@ public class IncidentIntakeService {
 		return IncidentIntakeResult.accepted(savedIncident.id(), false);
 	}
 
-	private String createIncidentReceivedEnvelope(
-			UUID eventId,
-			Instant occurredAt,
-			IncidentIntakeCommand command,
-			UUID incidentId,
-			List<UUID> evidenceIds
-	) {
-		Map<String, Object> payload = new LinkedHashMap<>();
-		payload.put("incidentId", incidentId.toString());
-		payload.put("source", command.source().name());
-		payload.put("environment", command.environment() == null ? "UNKNOWN" : command.environment().name());
-		if (command.applicationName() != null) {
-			payload.put("applicationName", command.applicationName());
-		}
-		if (command.affectedService() != null) {
-			payload.put("affectedService", command.affectedService());
-		}
-		if (command.detectedAt() != null) {
-			payload.put("detectedAt", command.detectedAt().toString());
-		}
-		payload.put("evidenceReferenceIds", evidenceIds.stream().map(UUID::toString).toList());
-
-		Map<String, Object> envelope = new LinkedHashMap<>();
-		envelope.put("eventId", eventId.toString());
-		envelope.put("eventType", EVENT_TYPE);
-		envelope.put("eventVersion", 1);
-		envelope.put("occurredAt", occurredAt.toString());
-		envelope.put("producer", "incident-api");
-		envelope.put("aggregateType", "Incident");
-		envelope.put("aggregateId", incidentId.toString());
-		envelope.put("correlationId", command.correlationId());
-		envelope.put("causationId", null);
-		envelope.put("payload", payload);
-
-		return toJson(envelope);
-	}
-
-	private void validateEnvelopeCrossFields(UUID eventId, UUID incidentId,
-			String correlationId, String eventJson) {
-		if (eventId == null || incidentId == null || correlationId == null || correlationId.isBlank()) {
-			throw new IllegalArgumentException("Event envelope cross-field values are invalid");
-		}
-		String aggregateMarker = "\"aggregateId\":\"" + incidentId + "\"";
-		if (!eventJson.contains(aggregateMarker)) {
-			throw new IllegalArgumentException("aggregateId must equal incidentId");
-		}
-		String incidentMarker = "\"incidentId\":\"" + incidentId + "\"";
-		if (!eventJson.contains(incidentMarker)) {
-			throw new IllegalArgumentException("payload incidentId must equal aggregateId");
-		}
-	}
-
-	private String toJson(Map<String, Object> object) {
-		StringBuilder json = new StringBuilder("{");
-		appendMapEntries(json, object);
-		return json.append('}').toString();
-	}
-
-	private void appendMapEntries(StringBuilder json, Map<String, Object> object) {
-		boolean first = true;
-		for (Map.Entry<String, Object> entry : object.entrySet()) {
-			if (!first) {
-				json.append(',');
-			}
-			first = false;
-			json.append('"').append(escape(entry.getKey())).append("\":");
-			appendJsonValue(json, entry.getValue());
-		}
-	}
-
-	@SuppressWarnings("unchecked")
-	private void appendJsonValue(StringBuilder json, Object value) {
-		if (value == null) {
-			json.append("null");
-		} else if (value instanceof String string) {
-			json.append('"').append(escape(string)).append('"');
-		} else if (value instanceof Number number) {
-			json.append(number);
-		} else if (value instanceof Map<?, ?> map) {
-			json.append('{');
-			appendMapEntries(json, (Map<String, Object>) map);
-			json.append('}');
-		} else if (value instanceof List<?> list) {
-			json.append('[');
-			for (int index = 0; index < list.size(); index++) {
-				if (index > 0) {
-					json.append(',');
-				}
-				appendJsonValue(json, list.get(index));
-			}
-			json.append(']');
-		} else {
-			throw new IllegalArgumentException("Unsupported event JSON value: " + value.getClass());
-		}
-	}
-
-	private String escape(String value) {
-		return value
-				.replace("\\", "\\\\")
-				.replace("\"", "\\\"")
-				.replace("\n", "\\n")
-				.replace("\r", "\\r")
-				.replace("\t", "\\t");
-	}
 }

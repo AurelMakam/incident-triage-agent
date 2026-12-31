@@ -59,8 +59,17 @@ public class IncidentProblemHandler {
 		return detail;
 	}
 
+	@ExceptionHandler(IllegalArgumentException.class)
+	public ProblemDetail handleIllegalArgument(IllegalArgumentException exception) {
+		ProblemDetail detail = ProblemDetail.forStatusAndDetail(
+				HttpStatus.BAD_REQUEST, exception.getMessage());
+		detail.setType(URI.create("urn:incident-triage:problem:invalid-request"));
+		detail.setTitle("Invalid request");
+		return detail;
+	}
+
 	@ExceptionHandler({ConstraintViolationException.class, MethodArgumentTypeMismatchException.class,
-			IllegalArgumentException.class, HttpMessageNotReadableException.class,
+			HttpMessageNotReadableException.class,
 			MissingRequestHeaderException.class})
 	public ProblemDetail handleBadRequest(Exception exception) {
 		ProblemDetail detail = ProblemDetail.forStatusAndDetail(
