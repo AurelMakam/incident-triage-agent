@@ -94,6 +94,33 @@ class IncidentControllerTest {
 	}
 
 	@Test
+	void acceptsMaximumLengthCorrelationId() throws Exception {
+		String correlationId = "x".repeat(255);
+		when(intakeService.accept(any())).thenReturn(
+				IncidentIntakeResult.accepted(UUID.randomUUID(), false));
+		mockMvc.perform(post("/api/v1/incidents")
+				.header("Idempotency-Key", "correlation-max-length")
+				.header("X-Correlation-ID", correlationId)
+				.contentType("application/json")
+				.content("{\"title\":\"Synthetic title\",\"source\":\"SIMULATOR\"}"))
+				.andExpect(status().isAccepted())
+				.andExpect(header().string("X-Correlation-ID", correlationId));
+	}
+
+	@Test
+	void rejectsControlCharactersBeforeTrimmingCorrelationId() throws Exception {
+		for (String correlationId : java.util.List.of((char) 1 + "corr", "corr" + (char) 1, "\t")) {
+			mockMvc.perform(post("/api/v1/incidents")
+					.header("Idempotency-Key", "correlation-control")
+					.header("X-Correlation-ID", correlationId)
+					.contentType("application/json")
+					.content("{\"title\":\"Synthetic title\",\"source\":\"SIMULATOR\"}"))
+					.andExpect(status().isBadRequest())
+					.andExpect(jsonPath("$.title").value("Invalid correlation ID"));
+		}
+	}
+
+	@Test
 	void rejectsOversizedPage() throws Exception {
 		mockMvc.perform(get("/api/v1/incidents?page=0&size=101"))
 				.andExpect(status().isBadRequest())
