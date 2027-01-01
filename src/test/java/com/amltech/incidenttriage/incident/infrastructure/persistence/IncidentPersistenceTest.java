@@ -88,7 +88,7 @@ class IncidentPersistenceTest {
 
 		assertEquals(1, incidentCount);
 		assertEquals(1, evidenceCount);
-		assertTrue(flyway.info().current().getVersion().toString().equals("3"));
+		assertTrue(flyway.info().current().getVersion().toString().equals("4"));
 	}
 
 	@Test
