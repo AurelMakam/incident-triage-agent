@@ -105,7 +105,7 @@ public class IncidentRepositoryAdapter implements IncidentRepository {
 		List<UUID> incidentIds = entities.getContent().stream().map(IncidentEntity::getId).toList();
 		java.util.Map<UUID, List<EvidenceReference>> evidenceByIncident =
 				new java.util.HashMap<>();
-		for (EvidenceReferenceEntity evidence : evidenceJpaRepository.findByIncident_IdIn(incidentIds)) {
+		for (EvidenceReferenceEntity evidence : evidenceJpaRepository.findByIncident_IdInOrderByObservedAtAscIdAsc(incidentIds)) {
 			EvidenceReference domainEvidence = EvidenceReferenceMapper.toDomain(evidence);
 			evidenceByIncident
 					.computeIfAbsent(domainEvidence.incidentId(), ignored -> new java.util.ArrayList<>())
@@ -117,7 +117,7 @@ public class IncidentRepositoryAdapter implements IncidentRepository {
 
 	private Incident map(IncidentEntity entity) {
 		List<EvidenceReference> evidence = evidenceJpaRepository
-				.findByIncident_IdOrderByObservedAtAsc(entity.getId())
+				.findByIncident_IdOrderByObservedAtAscIdAsc(entity.getId())
 				.stream()
 				.map(EvidenceReferenceMapper::toDomain)
 				.toList();
