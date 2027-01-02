@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 class IncidentReceivedEventSchemaValidatorTest {
 
 	private final IncidentReceivedEventSchemaValidator validator =
-			new IncidentReceivedEventSchemaValidator();
+			new IncidentReceivedEventSchemaValidator(new ObjectMapper());
 
 	@Test
 	void validSampleEventPasses() {
@@ -26,6 +26,24 @@ class IncidentReceivedEventSchemaValidatorTest {
 	@Test
 	void invalidVersionFails() {
 		String event = validEvent().replace("\"eventVersion\":1", "\"eventVersion\":2");
+		assertThrows(IllegalArgumentException.class, () -> validator.validate(event));
+	}
+
+	@Test
+	void invalidEventTypeFails() {
+		String event = validEvent().replace("\"incident.received\"", "\"incident.other\"");
+		assertThrows(IllegalArgumentException.class, () -> validator.validate(event));
+	}
+
+	@Test
+	void invalidAggregateTypeFails() {
+		String event = validEvent().replace("\"aggregateType\":\"Incident\"", "\"aggregateType\":\"Other\"");
+		assertThrows(IllegalArgumentException.class, () -> validator.validate(event));
+	}
+
+	@Test
+	void malformedTimestampFailsFormatValidation() {
+		String event = validEvent().replace("2026-12-30T10:00:00Z", "not-a-timestamp");
 		assertThrows(IllegalArgumentException.class, () -> validator.validate(event));
 	}
 
@@ -42,6 +60,20 @@ class IncidentReceivedEventSchemaValidatorTest {
 				"[\"e9a8c2e1-7c5c-4b5f-aea5-38e77e1c8d51\"]",
 				"[\"" + duplicateId + "\",\"" + duplicateId + "\"]");
 		assertThrows(IllegalArgumentException.class, () -> validator.validate(event));
+	}
+
+	@Test
+	void currentlyAcceptsEvidenceIdCaseVariants() {
+		String event = validEvent().replace(
+				"[\"e9a8c2e1-7c5c-4b5f-aea5-38e77e1c8d51\"]",
+				"[\"e9a8c2e1-7c5c-4b5f-aea5-38e77e1c8d51\",\"E9A8C2E1-7C5C-4B5F-AEA5-38E77E1C8D51\"]");
+		assertDoesNotThrow(() -> validator.validate(event));
+	}
+
+	@Test
+	void currentlyAcceptsNonUuidCausationString() {
+		String event = validEvent().replace("\"causationId\":null", "\"causationId\":\"not-a-uuid\"");
+		assertDoesNotThrow(() -> validator.validate(event));
 	}
 
 	@Test
@@ -62,6 +94,14 @@ class IncidentReceivedEventSchemaValidatorTest {
 	@Test
 	void malformedUuidFailsFormatValidation() {
 		String event = validEvent().replace("b3e12d9a-32e0-4e32-8d32-6e1a6f0f0a01", "not-a-uuid");
+		assertThrows(IllegalArgumentException.class, () -> validator.validate(event));
+	}
+
+	@Test
+	void mismatchedAggregateAndIncidentIdsFail() {
+		String event = validEvent().replace(
+				"\"incidentId\":\"c4e31d55-02aa-4a12-b5b8-2b1b12b7d021\"",
+				"\"incidentId\":\"1b341d55-02aa-4a12-b5b8-2b1b12b7d021\"");
 		assertThrows(IllegalArgumentException.class, () -> validator.validate(event));
 	}
 

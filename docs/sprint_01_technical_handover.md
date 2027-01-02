@@ -37,7 +37,7 @@ Sprint 1 established a modular Spring Boot foundation for incident intake and re
 - Transactional incident intake service.
 - `ON CONFLICT DO NOTHING` idempotency race handling.
 - Canonical request fingerprints, including evidence fields.
-- Replay that loads the persisted incident status.
+- Replay of the original `202 OPEN` acceptance response, independent of the current incident status.
 - Draft 2020-12 JSON Schema for `incident.received.v1`.
 - Format assertions enabled for UUID and date-time values.
 - REST POST/GET/list endpoints.
@@ -55,7 +55,7 @@ Sprint 1 established a modular Spring Boot foundation for incident intake and re
 - Authentication and authorization are not implemented.
 - Structured log MDC/tracing propagation is not yet implemented.
 - AWS deployment and managed-service configuration are not implemented.
-- Local Compose smoke execution is environment-blocked by an existing PostgreSQL listener on port 5432.
+- PostgreSQL is available locally on loopback host port 15432, mapped to container port 5432.
 
 ### 1.4 Current application capabilities
 
@@ -63,7 +63,7 @@ The application can:
 
 1. Accept a synthetic incident through `POST /api/v1/incidents`.
 2. Atomically persist the incident in `OPEN`, evidence references, an idempotency record, and one unpublished outbox row.
-3. Replay the same semantic request with the same idempotency key and return the original incident ID plus persisted status.
+3. Replay the same semantic request with the same idempotency key and return the original `202 OPEN` body and Location. The correlation header belongs to the current request.
 4. Reject same-key/different-body requests as conflicts.
 5. Retrieve an incident by UUID.
 6. List incidents by status, source, environment, and detected-time range with bounded pagination.
@@ -133,8 +133,13 @@ src/main/java/com/amltech/incidenttriage
 │           ├── IncidentRepositoryAdapter.java
 │           ├── JdbcIntakeIdempotencyRepository.java
 │           └── JdbcOutboxRepository.java
-└── messaging/outbox
-    └── OutboxRepository.java
+└── messaging
+    ├── event
+    │   ├── EventEnvelope.java
+    │   ├── IncidentReceivedPayload.java
+    │   └── IncidentReceivedEventFactory.java
+    └── outbox
+        └── OutboxRepository.java
 
 src/main/resources
 ├── application.properties
@@ -256,7 +261,7 @@ Creates:
 
 ### 5.2 Optimistic locking
 
-`IncidentEntity.version` is annotated with `@Version`. JPA detects stale writes and prevents an older entity from overwriting a newer incident update. It protects concurrent incident state changes but does not prevent duplicate intake; that requires the idempotency key and external-reference constraints.
+`IncidentEntity.version` is annotated with `@Version`, and stale entity writes are rejected. The domain aggregate does not carry that version: the adapter reloads an entity on save, so a stale domain aggregate can overwrite a committed lifecycle transition. A PostgreSQL characterization test confirms this unresolved defect; a locking strategy requires an owner decision.
 
 ### 5.3 Repository behavior
 
@@ -265,7 +270,8 @@ Creates:
 - `IncidentJpaRepository` provides CRUD and paginated status queries.
 - `EvidenceReferenceJpaRepository` provides incident-scoped evidence queries.
 - Search uses JPA Specifications and explicit predicates.
-- Search evidence is batch-loaded for the page before domain mapping, avoiding one query per incident in the paginated path.
+- Search evidence is batch-loaded for the page before domain mapping. A five-incident PostgreSQL test checks that at most three statements are executed.
+- Single and batched reads order evidence by observed time ascending, then ID ascending; PostgreSQL places null observed times last. Mapping completes within the repository transaction with open-in-view disabled.
 
 ### 5.4 ER model
 
@@ -315,6 +321,8 @@ erDiagram
 
 V3 adds a DEFERRABLE INITIALLY DEFERRED foreign key from `intake_idempotency_record.incident_id` to `incident.id`. This permits the idempotency insert to precede incident persistence within the same transaction while deferring constraint validation until commit. `outbox_event.aggregate_id` remains generic and has no incident-specific foreign key.
 
+The deployed V3 constraint was verified as validated and initially deferred. The V2 `incident_id` and `event_id` columns remain nullable: V3 rejects a missing non-null incident reference, but does not reject a null reference. The intake repository supplies both IDs; whether to enforce non-null references at the database boundary remains an owner decision.
+
 ## 6. Incident ingestion
 
 ### 6.1 Processing flow
@@ -341,8 +349,8 @@ sequenceDiagram
         alt Fingerprint differs
             Intake-->>API: Conflict
         else Same fingerprint
-            Intake->>DB: Load persisted incident status
-            Intake-->>API: 202 replay result
+            Intake->>DB: Verify the referenced incident exists
+            Intake-->>API: Original 202 OPEN acceptance
         end
     else Winning key
         Intake->>JPA: Save incident and evidence
@@ -362,7 +370,7 @@ Concurrent duplicates use PostgreSQL `ON CONFLICT DO NOTHING` on `(scope, idempo
 
 ### 6.3 Rollback behavior
 
-Tested rollback scenarios include external-reference uniqueness conflicts and database constraint failures. The implementation does not contain a forced-hook rollback test for every write, but the transaction boundary is the same for incident, evidence, idempotency, and outbox persistence.
+The JPA transaction manager was verified to use the JDBC datasource. PostgreSQL tests force failures after the idempotency, incident, evidence, and outbox inserts, as well as a deferred outbox-trigger failure at commit. Each verifies that all four tables roll back and that retry succeeds. V3 tests also verify orphan rejection at commit and a successful reservation before incident creation. These cases do not simulate every possible database or process failure.
 
 ## 7. Transactional outbox
 
@@ -463,7 +471,7 @@ Kafka is configured in `compose.yaml` behind the `kafka` profile:
 - Outbox publisher: none.
 - Kafka delivery: none.
 
-Compose configuration validates, but Compose smoke startup was not possible because native PostgreSQL already owned `127.0.0.1:5432`.
+The optional Kafka Compose profile validated and its broker responded on loopback port 9092. PostgreSQL was healthy on loopback host port 15432. A synthetic POST/GET/replay smoke check against the already-running application returned 202/200/202 with matching acceptance body and Location. The application was not restarted after the latest code changes, so that smoke check does not verify the new correlation or ordering behavior.
 
 ## 9. REST API
 
@@ -562,8 +570,9 @@ Tests cover:
 ### 10.4 Known contract limitations
 
 - Typed event envelopes and payload records serialize through Jackson 3; JSON Schema remains a separate validation boundary.
-- Event payload evidence UUID uniqueness is not explicitly enforced by JSON Schema in this resource.
-- Cross-field validation is mostly string-marker based and should be replaced with typed JSON inspection.
+- JSON Schema rejects exact duplicate evidence ID strings; mixed-case representations of the same UUID remain accepted.
+- Parsed JSON validation checks aggregate and payload incident IDs; schema validation checks event type, version, aggregate type, and UUID/date-time formats.
+- The schema accepts any non-null causation string; the intake factory emits null.
 - No registry or compatibility CI is implemented.
 
 ## 11. Testing
@@ -572,30 +581,32 @@ Tests cover:
 
 Commands executed:
 
-- `./gradlew.bat clean build --console=plain`
-- Full VS Code test discovery/run.
+- `.\gradlew.bat clean build --console=plain`
+- `.\gradlew.bat build --console=plain`
 
-Actual aggregate result:
+The clean build's final console summary was not captured. Its JUnit XML reports show:
 
-- **123 tests**.
+- **145 tests**.
 - **0 skipped**.
 - **0 failures**.
 - **0 errors**.
+
+The subsequent build completed successfully with exit code 0.
 
 ### 11.2 Suite breakdown
 
 | Suite | Tests |
 |---|---:|
 | Incident API integration | 5 |
-| Incident controller | 6 |
-| Canonicalizer | 1 |
-| Typed event factory | 1 |
-| Intake service | 8 |
-| Event schema | 6 |
+| Incident controller | 8 |
+| Canonicalizer | 4 |
+| Typed event factory | 2 |
+| Intake service | 13 |
+| Event schema | 12 |
 | Evidence domain | 4 |
 | Lifecycle | 78 |
 | Incident domain | 8 |
-| Incident persistence | 4 |
+| Incident persistence | 9 |
 | Application bootstrap | 1 |
 | PostgreSQL context smoke | 1 |
 
@@ -606,7 +617,10 @@ Actual aggregate result:
 - Evidence ownership and constraints.
 - PostgreSQL migrations and JPA round-trip.
 - External-reference uniqueness.
-- Optimistic-lock rejection.
+- Stale JPA entity rejection and characterization of the stale-domain overwrite defect.
+- Deferred FK commit behavior, shared transaction manager/datasource, rollback after each intake insert, and retry after commit failure.
+- Deterministic evidence ordering and a five-incident batch query bound.
+- Correlation ID length and control-character handling.
 - Intake replay and conflict.
 - Concurrent duplicate intake.
 - Schema valid/invalid cases.
@@ -614,10 +628,8 @@ Actual aggregate result:
 
 ### 11.4 Remaining test gaps
 
-- Forced rollback after a failure in each individual transactional write.
-- Evidence reordering and every semantic canonicalization combination.
-- Replayed incident status after lifecycle transition.
-- Invalid control characters and long correlation headers.
+- Database/process failures beyond the tested insert and deferred-commit triggers.
+- Evidence reordering and whitespace normalization interactions beyond the covered cases; existing fingerprint compatibility requires a decision before changing the algorithm.
 - Kafka delivery and consumer deduplication.
 - Outbox retry/publisher status transitions.
 - Dead-letter replay and quarantine.
@@ -650,13 +662,15 @@ Actual aggregate result:
 - No structured MDC/tracing propagation.
 - No AWS deployment or managed PostgreSQL/Kafka configuration.
 - Local `POSTGRES_PASSWORD=local-only-change-me` is only a synthetic local value.
-- Compose port 5432 conflicts with native/local PostgreSQL on the handover host.
+- A native/local PostgreSQL listener occupied port 5432; Compose now uses loopback host port 15432.
 
 ### 13.2 Technical debt
 
 - Typed incident envelope serialization is implemented; future event types should reuse the generic envelope and dedicated payload records.
-- Filter evidence loading should include deterministic observed-time ordering.
-- Cross-field JSON validation should inspect typed parsed nodes rather than substring markers.
+- Stale domain aggregates can overwrite committed lifecycle transitions because domain versions are not preserved. Select and test a locking strategy before relying on domain-level concurrency protection.
+- The V3 FK does not reject null `incident_id` values. Decide whether database-level non-null constraints and historical-data handling are required.
+- Existing validation accepts mixed-case duplicate evidence UUIDs and arbitrary non-null causation strings; any tightening requires historical compatibility review.
+- Evidence sorting precedes whitespace normalization, so equivalent evidence can produce different fingerprints. Existing fingerprints require a compatibility policy before an algorithm change.
 - Idempotency scope is fixed to `LOCAL` and must become caller/tenant-aware.
 - `IncidentRepository` exposes convenience methods no REST search path needs.
 - Open-in-view is disabled in `application.properties`; repository transactions and explicit evidence loading provide the required mappings.
@@ -666,7 +680,7 @@ Actual aggregate result:
 ### 13.3 Safety concerns
 
 - REST endpoints are unauthenticated.
-- The app is loopback-bound only in the local profile.
+- The shared and local application properties bind the server to loopback; authentication is still required before deployment.
 - Evidence resource references are opaque but not securely resolved by a controlled integration yet.
 - There is no audit entry implementation for human or system decisions.
 - No Bedrock data-handling or secret policy is implemented.
@@ -696,11 +710,10 @@ Sprint 2 can build on:
 7. Implement consumer-side event deduplication.
 8. Validate incoming events against JSON Schema before side effects.
 9. Implement triage orchestrator and assessment persistence.
-10. Add Spring AI and Bedrock behind `IncidentAnalysisGateway`.
-11. Implement evaluation and deterministic hard gates.
-12. Add audit and structured observability fields.
-13. Implement dead-letter replay and quarantine.
-14. Define authentication/authorization before approval endpoints.
+10. Add structured observability fields.
+11. Implement dead-letter replay and quarantine.
+
+Spring AI, Bedrock, evaluation, approval, and execution are outside Sprint 2 and require later approved work.
 
 ### 14.3 Preconditions
 
@@ -709,14 +722,14 @@ Before Sprint 2 implementation:
 - Confirm an external resource reference uniqueness namespace.
 - Decide idempotency scope expansion beyond `LOCAL`.
 - Confirm partition, retention, and hosting choices for Kafka.
-- Decide the JSON Schema registry and compatibility process.
+- Keep versioned JSON Schema in Git; decide the compatibility process without adding a managed registry.
 - Resolve `X-Correlation-ID` propagation into logs and tracing.
-- Resolve replay status return semantics and API response policy.
-- Confirm whether the JSON envelope serializer will use Jackson 3 records/typed classes.
+- Preserve the approved original-response replay semantics and per-request correlation header.
+- Reuse the existing Jackson 3 typed event envelope and payload records.
 - Confirm a publication strategy that cannot lose rows or publish duplicates incorrectly.
 
 ### 14.4 Sprint 2 readiness assessment
 
-The project is technically ready for Sprint 2 **only as an outbox/Kafka foundation**. Core ingestion, persistence, REST, and tests are present. Publisher, consumer, triage, evaluation, approval, execution, and security work remain.
+The stabilization gate is awaiting owner review. Core intake, persistence, REST, and tests are present, but stale-domain optimistic locking and nullable idempotency references remain unresolved. Publisher, consumer, triage, evaluation, approval, execution, and security work remain.
 
 No Bedrock or real Kafka integration has been started. The implementation should not be described as an end-to-end asynchronous triage agent until the publisher and orchestrator are implemented and verified.

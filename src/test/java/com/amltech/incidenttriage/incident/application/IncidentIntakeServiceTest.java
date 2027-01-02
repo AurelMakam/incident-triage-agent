@@ -16,6 +16,8 @@ import java.util.concurrent.Future;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -82,7 +84,7 @@ class IncidentIntakeServiceTest {
 	}
 
 	@Test
-	void replayReturnsPersistedIncidentStatus() {
+	void replayReturnsOriginalAcceptedStatusAfterIncidentTransitions() {
 		IncidentIntakeCommand command = command("intake-status-replay", "SIM-STATUS-REPLAY");
 		IncidentIntakeResult first = intakeService.accept(command);
 		var incident = incidentRepository.findById(first.incidentId()).orElseThrow();
@@ -91,7 +93,7 @@ class IncidentIntakeServiceTest {
 
 		IncidentIntakeResult replay = intakeService.accept(command);
 
-		assertEquals(IncidentStatus.TRIAGING, replay.status());
+		assertEquals(IncidentStatus.OPEN, replay.status());
 		assertTrue(replay.replayed());
 	}
 
@@ -135,6 +137,51 @@ class IncidentIntakeServiceTest {
 		assertThrows(RuntimeException.class,
 				() -> intakeService.accept(command("roll-back-outbox", "SIM-ROLLBACK-OUTBOX")));
 		assertRollbackCounts();
+	}
+
+	@Test
+	void deferredCommitFailureRollsBackAllWritesAndAllowsRetry() {
+		jdbcTemplate.execute("""
+			CREATE OR REPLACE FUNCTION fail_outbox_commit() RETURNS trigger AS $$
+			BEGIN RAISE EXCEPTION 'forced commit failure'; END;
+			$$ LANGUAGE plpgsql
+			""");
+		jdbcTemplate.execute("""
+			CREATE CONSTRAINT TRIGGER outbox_commit_failure AFTER INSERT ON outbox_event
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_outbox_commit()
+			""");
+		IncidentIntakeCommand command = command("roll-back-commit", "SIM-ROLLBACK-COMMIT");
+
+		assertThrows(RuntimeException.class, () -> intakeService.accept(command));
+		assertRollbackCounts();
+		jdbcTemplate.execute("DROP TRIGGER outbox_commit_failure ON outbox_event");
+		intakeService.accept(command);
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from incident", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from evidence_reference", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from intake_idempotency_record", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from outbox_event", Integer.class));
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"intake_idempotency_record", "incident", "evidence_reference", "outbox_event"})
+	void failureAfterInsertRollsBackAllWritesAndAllowsRetry(String table) {
+		jdbcTemplate.execute("""
+			CREATE OR REPLACE FUNCTION fail_after_insert() RETURNS trigger AS $$
+			BEGIN RAISE EXCEPTION 'forced after-insert failure'; END;
+			$$ LANGUAGE plpgsql
+			""");
+		jdbcTemplate.execute("CREATE TRIGGER after_insert_failure AFTER INSERT ON " + table
+				+ " FOR EACH ROW EXECUTE FUNCTION fail_after_insert()");
+		IncidentIntakeCommand command = command("roll-back-after-" + table, "SIM-AFTER-" + table);
+
+		assertThrows(RuntimeException.class, () -> intakeService.accept(command));
+		assertRollbackCounts();
+		jdbcTemplate.execute("DROP TRIGGER after_insert_failure ON " + table);
+		intakeService.accept(command);
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from incident", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from evidence_reference", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from intake_idempotency_record", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("select count(*) from outbox_event", Integer.class));
 	}
 
 	@Test
@@ -193,6 +240,11 @@ class IncidentIntakeServiceTest {
 		jdbcTemplate.execute("DROP TRIGGER IF EXISTS incident_insert_failure ON incident");
 		jdbcTemplate.execute("DROP TRIGGER IF EXISTS evidence_insert_failure ON evidence_reference");
 		jdbcTemplate.execute("DROP TRIGGER IF EXISTS outbox_insert_failure ON outbox_event");
+		jdbcTemplate.execute("DROP TRIGGER IF EXISTS outbox_commit_failure ON outbox_event");
+		jdbcTemplate.execute("DROP TRIGGER IF EXISTS after_insert_failure ON intake_idempotency_record");
+		jdbcTemplate.execute("DROP TRIGGER IF EXISTS after_insert_failure ON incident");
+		jdbcTemplate.execute("DROP TRIGGER IF EXISTS after_insert_failure ON evidence_reference");
+		jdbcTemplate.execute("DROP TRIGGER IF EXISTS after_insert_failure ON outbox_event");
 	}
 
 	private void assertRollbackCounts() {

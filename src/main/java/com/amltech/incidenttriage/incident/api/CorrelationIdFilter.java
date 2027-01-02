@@ -19,17 +19,18 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
 	protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
 			FilterChain filterChain) throws ServletException, IOException {
 		String correlationId = request.getHeader(HEADER);
+		if (correlationId != null && (correlationId.chars().anyMatch(Character::isISOControl)
+				|| correlationId.trim().length() > 255)) {
+			response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
+			response.setContentType("application/problem+json");
+			response.setCharacterEncoding("UTF-8");
+			response.getWriter().write("{\"type\":\"urn:incident-triage:problem:invalid-correlation-id\",\"title\":\"Invalid correlation ID\",\"status\":400,\"detail\":\"X-Correlation-ID is invalid\"}");
+			return;
+		}
 		if (correlationId == null || correlationId.isBlank()) {
 			correlationId = UUID.randomUUID().toString();
 		} else {
 			correlationId = correlationId.trim();
-			if (correlationId.length() > 255 || correlationId.chars().anyMatch(Character::isISOControl)) {
-				response.setStatus(HttpServletResponse.SC_BAD_REQUEST);
-				response.setContentType("application/problem+json");
-				response.setCharacterEncoding("UTF-8");
-				response.getWriter().write("{\"type\":\"urn:incident-triage:problem:invalid-correlation-id\",\"title\":\"Invalid correlation ID\",\"status\":400,\"detail\":\"X-Correlation-ID is invalid\"}");
-				return;
-			}
 		}
 		request.setAttribute(HEADER, correlationId);
 		response.setHeader(HEADER, correlationId);
