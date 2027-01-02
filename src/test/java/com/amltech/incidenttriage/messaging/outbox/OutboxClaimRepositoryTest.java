@@ -64,7 +64,7 @@ class OutboxClaimRepositoryTest {
 			VALUES (?, 'Incident', ?, 'incident.received', '{}'::jsonb, ?, NULL, 3, 'old error')
 			""", id, UUID.randomUUID(), Timestamp.from(occurredAt));
 
-		assertEquals("4", flyway.info().current().getVersion().toString());
+		assertEquals("5", flyway.info().current().getVersion().toString());
 		assertEquals(1, jdbcTemplate.queryForObject("""
 			SELECT count(*) FROM outbox_event
 			WHERE id = ? AND publish_attempts = 3 AND last_error = 'old error'
